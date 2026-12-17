@@ -242,7 +242,7 @@ async function gql(query, variables) {
 async function fetchReport(code) {
   const d = await gql(`query($c:String!){reportData{report(code:$c){title startTime
     fights{id encounterID name startTime endTime kill difficulty size}
-    masterData{actors{id name type subType petOwner} abilities{gameID name}}}}}`, { c: code });
+    masterData{actors{id name type subType petOwner gameID} abilities{gameID name}}}}}`, { c: code });
   if (!d.reportData.report) throw new Error('Report not found, or it is private and your account cannot see it.');
   return d.reportData.report;
 }
@@ -369,6 +369,21 @@ async function analyze(code, report, fight, playerId, onStep) {
   });
   const trinkets = gear.filter(g => ITEMDB.i[g.id] && ITEMDB.i[g.id][1] === 'trinket').map(g => g.id);
 
+  // fight-specific: targets, spells on adds, every spell cast
+  const actorById = {}; (report.masterData.actors || []).forEach(a => actorById[a.id] = a);
+  const isEnemy = id => { const a = actorById[id]; return !!a && a.type === 'NPC'; };
+  const tKey = id => { const a = actorById[id]; return a ? (a.gameID ? 'g' + a.gameID : 'n:' + a.name) : 'id:' + id; };
+  const bossKey = boss ? tKey(boss) : null;
+  const tName = {}, byTarget = {}, spellAdds = {}, castAdds = {}, castKeys = {};
+  t.forEach(e => { if (!isEnemy(e.targetID)) return; const k = tKey(e.targetID); tName[k] = actorById[e.targetID].name; byTarget[k] = (byTarget[k] || 0) + amt(e) / dur; });
+  own.forEach(e => { const c = C.cat(e.abilityGameID); if (!c || !isEnemy(e.targetID) || tKey(e.targetID) === bossKey) return; const sc = c === 'hfDmg' ? 'hfCast' : c; spellAdds[sc] = (spellAdds[sc] || 0) + amt(e) / dur; });
+  casts.forEach(e => {
+    const c = C.cat(e.abilityGameID), key = c || 'id' + e.abilityGameID;
+    castKeys[key] = castKeys[key] || { n: 0, name: c ? (LABEL[c] || C.name(e.abilityGameID)) : C.name(e.abilityGameID) }; castKeys[key].n++;
+    if (!c || !isEnemy(e.targetID) || tKey(e.targetID) === bossKey) return;
+    const k = tKey(e.targetID); tName[k] = actorById[e.targetID].name; castAdds[c] = castAdds[c] || {}; castAdds[c][k] = (castAdds[c][k] || 0) + 1;
+  });
+
   const checked = ['corr','bane','siphon','wrack','sb'].reduce((a, k) => a + (count[k] || 0), 0);
   const missTotal = ['corr','bane','siphon','wrack','sb'].reduce((a, k) => a + (misses[k] || 0), 0);
   return {
@@ -378,7 +393,8 @@ async function analyze(code, report, fight, playerId, onStep) {
     cuts, cutLog, idle, idlePct: 100 * idle / dur, gaps, firstCast, taps: count.tap || 0, tapPerMin: (count.tap || 0) / (dur / 60), tapPairs,
     hfCasts: count.hfCast || 0, up, missPct: checked ? 100 * missTotal / checked : 0, misses, wrackMisses: misses.wrack || 0,
     corrTick: median(corrTicks), critPct, deaths: deaths.map(d => mmss((d.timestamp - fight.startTime) / 1000)),
-    cons, gear, gs, trinkets, amp: count.amp || 0, hasWrack: wr > 0, ciFound: !!ci
+    cons, gear, gs, trinkets, amp: count.amp || 0, hasWrack: wr > 0, ciFound: !!ci,
+    bossKey, bossName: boss && actorById[boss] ? actorById[boss].name : '', tName, byTarget, spellAdds, castAdds, castKeys
   };
 }
 
@@ -422,6 +438,27 @@ function coach(me, tops) {
     Object.entries(freq).filter(([id, f]) => f >= Math.ceil(n * 0.6) && !me.trinkets.includes(+id)).forEach(([id, f]) =>
       add('gear', 40, 'Trinket worn by ' + f + ' of ' + n + ' top players: ' + (ITEMDB.i[id] ? ITEMDB.i[id][0] : 'item ' + id), 'Check whether it beats one of yours in WarlockSIM.'));
     if (!me.amp && T('amp') >= 1) add('play', 10, 'No Amplify Curse', 'Use it right before your first Bane of Agony on the pull.');
+  }
+  if (n) {
+    const sumv = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
+    for (const k of ['bane','corr','siphon','wrack','sb']) {
+      const tWith = tops.filter(x => x.castAdds && sumv(x.castAdds[k]) >= 2);
+      const mine = sumv(me.castAdds[k]);
+      const theirs = avg(tWith, x => sumv(x.castAdds[k]));
+      if (tWith.length >= Math.ceil(n * 0.6) && mine < theirs * 0.5) {
+        const tgts = {}; tWith.forEach(x => Object.entries(x.castAdds[k]).forEach(([t, c]) => { tgts[t] = (tgts[t] || 0) + c; if (!me.tName[t] && x.tName[t]) me.tName[t] = x.tName[t]; }));
+        const names = Object.entries(tgts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([t]) => (tWith.find(x => x.tName[t]) || {}).tName[t] || 'adds');
+        const dps = avg(tWith, x => (x.spellAdds && x.spellAdds[k]) || 0);
+        add('fight', Math.max(30, dps), LABEL[k] + ' on adds: ' + tWith.length + ' of ' + n + ' top players do it',
+          'They average ' + theirs.toFixed(1) + ' casts on ' + esc(names.join(', ')) + ' (about ' + Math.round(dps) + ' DPS from it); you cast ' + mine + '. Check when the adds spawn and get it on them before you start Hellfire or go back to the boss.');
+      }
+    }
+    const freq = {}, nm = {};
+    tops.forEach(x => Object.entries(x.castKeys || {}).forEach(([k, v]) => { freq[k] = (freq[k] || 0) + 1; if (!nm[k] || /^[\x00-\x7F]*$/.test(v.name)) nm[k] = v.name; }));
+    const SKIP = /blood fury|will of the forsaken|berserking|perception|escape artist|stoneform|war stomp|shadowmeld|first aid|healthstone|restore mana|potion|rune|elixir|analyzing weaknesses|^#/i;
+    const missing = Object.keys(freq).filter(k => freq[k] >= Math.ceil(n * 0.6) && !(me.castKeys || {})[k] && !['amp','hfCast','tap'].includes(k) && !SKIP.test(nm[k] || ''));
+    if (missing.length) add('fight', 25 + 10 * missing.length, 'Spells the top players cast that you didn\'t: ' + missing.map(k => nm[k]).join(', '),
+      missing.map(k => esc(nm[k]) + ': ' + freq[k] + ' of ' + n + ' top players, about ' + avg(tops.filter(x => x.castKeys && x.castKeys[k]), x => x.castKeys[k].n).toFixed(1) + ' casts each').join('<br>') + '<br>Some may be raid assignments (curses) or fight tricks worth copying.');
   }
   tips.sort((a, b) => b.score - a.score);
   if (!tips.length) tips.push({ kind: 'ok', score: 0, title: 'No weak points found', body: 'You matched or beat the top players on every measure checked here. Time to add weight.' });
@@ -473,7 +510,7 @@ $('go').onclick = async () => {
     try { top = await topRankings(fight.encounterID, fight.difficulty); } catch (e) { rankErr = e.message; }
     for (let i = 0; i < top.length; i++) {
       const r = top[i]; setStatus('Sizing up #' + (i + 1) + ' ' + r.name + '…'); progress(20 + 75 * (i + 1) / Math.max(1, top.length));
-      const ck = 'wc_an2_' + r.code + '_' + r.fightID + '_' + r.name;
+      const ck = 'wc_an3_' + r.code + '_' + r.fightID + '_' + r.name;
       let a = store.get(ck, null);
       if (!a) {
         try {
@@ -495,6 +532,34 @@ $('go').onclick = async () => {
   $('go').disabled = false;
 };
 
+function fightNotes(me, tops, fight) {
+  const d0 = v => Math.round(v || 0).toLocaleString();
+  const names = Object.assign({}, ...tops.map(x => x.tName || {}), me.tName || {});
+  const keys = new Set([...Object.keys(me.byTarget || {}), ...tops.flatMap(x => Object.keys(x.byTarget || {}))]);
+  const rows = [...keys].map(k => ({ k, me: (me.byTarget || {})[k] || 0, top: avg(tops, x => (x.byTarget || {})[k] || 0), one: tops[0] ? (tops[0].byTarget || {})[k] || 0 : 0 }))
+    .filter(r => r.me > 1 || r.top > 1).sort((a, b) => Math.max(b.top, b.me) - Math.max(a.top, a.me)).slice(0, 8);
+  const isBoss = k => k === me.bossKey || tops.some(x => x.bossKey === k);
+  const tgtTable = rows.map(r => `<tr><td>${esc(names[r.k] || 'Unknown')}${isBoss(r.k) ? ' <small>(boss)</small>' : ''}</td><td class="you ${tops.length ? (r.me >= r.top ? 'better' : 'worse') : ''}">${d0(r.me)}</td><td>${tops.length ? d0(r.top) : '–'}</td><td>${tops.length ? d0(r.one) : '–'}</td></tr>`).join('');
+  const sumv = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
+  const spellRows = ['bane','corr','siphon','wrack','sb','hfCast'].map(k => {
+    const mDps = (me.spellAdds || {})[k] || 0, tDps = avg(tops, x => (x.spellAdds || {})[k] || 0);
+    const mC = k === 'hfCast' ? me.hfCasts : sumv((me.castAdds || {})[k]), tC = avg(tops, x => k === 'hfCast' ? x.hfCasts : sumv((x.castAdds || {})[k]));
+    if (mDps < 1 && tDps < 1 && !mC && tC < 0.5) return '';
+    const who = tops.filter(x => ((x.spellAdds || {})[k] || 0) > 5).length;
+    return `<tr><td>${LABEL[k]}</td><td class="you ${tops.length ? (mDps >= tDps * 0.8 ? 'better' : 'worse') : ''}">${d0(mDps)}</td><td>${tops.length ? d0(tDps) : '–'}</td><td>${mC}</td><td>${tops.length ? tC.toFixed(1) : '–'}</td><td>${tops.length ? who + '/' + tops.length : '–'}</td></tr>`;
+  }).join('');
+  const noteKey = 'wc_note_' + fight.encounterID;
+  return `<div class="card"><h3>Fight notes: ${esc(fight.name)}</h3>
+    <div class="grid2">
+      <div><h3 style="font-size:16px">Damage by target (DPS)</h3><div class="scroll"><table><thead><tr><th>Target</th><th>You</th><th>Top avg</th><th>#1</th></tr></thead><tbody>${tgtTable || '<tr><td colspan="4">No target data</td></tr>'}</tbody></table></div></div>
+      <div><h3 style="font-size:16px">Your spells on adds</h3><div class="scroll"><table><thead><tr><th>Spell</th><th>Your DPS</th><th>Top DPS</th><th>Your casts</th><th>Top casts</th><th>Top who do it</th></tr></thead><tbody>${spellRows || '<tr><td colspan="6">No add damage in this fight</td></tr>'}</tbody></table></div>
+      <small style="color:var(--mute)">Casts count casts aimed at adds; Hellfire counts all casts.</small></div>
+    </div>
+    <h3 style="font-size:16px;margin-top:16px">Your notes for this boss</h3>
+    <textarea id="bossNote" data-key="${noteKey}" rows="3" style="width:100%;background:#0f0b15;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit" placeholder="Saved in this browser and shown every time you analyze ${esc(fight.name)}. For example: Bane every Treant before Hellfire.">${esc(store.get(noteKey, ''))}</textarea>
+  </div>`;
+}
+
 function render(me, tops, tips, fight, pname) {
   const T = k => avg(tops, x => x[k]);
   const best = tops[0];
@@ -513,7 +578,7 @@ function render(me, tops, tips, fight, pname) {
   const bars = [...tops.map(x => ({ n: '#' + x.rank + ' ' + x.name, v: x.dps, st: x.stDps, me: false, link: x.link })), { n: pname, v: me.dps, st: me.stDps, me: true }]
     .sort((a, b) => b.v - a.v)
     .map(b => `<div class="brow${b.me ? ' me' : ''}"><span>${b.link ? `<a href="${esc(b.link)}" target="_blank" rel="noopener">${esc(b.n)}</a>` : esc(b.n)}</span><div class="tr"><i style="width:${(100 * b.v / maxDps).toFixed(1)}%"></i></div><span>${d0(b.v)}</span></div>`).join('');
-  const kindTag = { play: '<span class="tag t-play">Gameplay</span>', gear: '<span class="tag t-gear">Gear & prep</span>', raid: '<span class="tag t-raid">Raid & fight</span>', ok: '<span class="tag t-ok">Good</span>' };
+  const kindTag = { play: '<span class="tag t-play">Gameplay</span>', gear: '<span class="tag t-gear">Gear & prep</span>', raid: '<span class="tag t-raid">Raid & fight</span>', fight: '<span class="tag t-raid">Fight-specific</span>', ok: '<span class="tag t-ok">Good</span>' };
   const consRows = CONSUMABLES.map(c => { const have = tops.filter(x => x.cons[c.key]).length; return `<span class="chip ${me.cons[c.key] ? 'have' : have >= 3 ? 'miss' : ''}">${me.cons[c.key] ? '✓' : '✗'} ${esc(c.label)}${tops.length ? ' · top ' + have + '/' + tops.length : ''}</span>`; }).join('');
   const trinkNames = me.trinkets.map(id => ITEMDB.i[id] ? ITEMDB.i[id][0] : 'item ' + id);
   $('results').innerHTML = `
@@ -551,11 +616,13 @@ function render(me, tops, tips, fight, pname) {
           </tbody></table></div></div>
       </div>
     </div>
+    ${fightNotes(me, tops, fight)}
     <div class="card"><h3>Pre-workout: consumables and cooldowns</h3><div class="chips">${consRows}</div>
       <p style="color:var(--mute);font-size:14px;margin:12px 0 0">Trinkets: ${trinkNames.length ? trinkNames.map(esc).join(', ') : 'not in the log'}. ${me.gs.unknown.length ? me.gs.unknown.length + ' gear item(s) are not in the item list, so gear totals are a little low.' : ''} ${me.ciFound ? '' : 'Gear was not in this log (the logger must have advanced combat logging on).'}</p>
       <details><summary>Raw numbers for troubleshooting</summary><pre>${esc(JSON.stringify({ me: Object.assign({}, me, { gear: me.gear.length + ' items' }), tops: tops.map(x => ({ name: x.name, dps: Math.round(x.dps), ticksPer: x.ticksPer, up: x.up, missPct: x.missPct, corrTick: x.corrTick })) }, null, 1))}</pre></details>
     </div>`;
   $('results').hidden = false;
+  const bn = $('bossNote'); if (bn) bn.oninput = () => store.set(bn.dataset.key, bn.value);
   $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
