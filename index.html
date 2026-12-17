@@ -46,13 +46,13 @@ header{background:linear-gradient(#0d0a12,#0d0a12);border-bottom:1px solid var(-
     <circle cx="100" cy="100" r="92" fill="none" stroke="#2b2236" stroke-width="2"/>
     <circle cx="100" cy="100" r="76" fill="#120e19"/>
     <g clip-path="url(#ring)">
-      <path d="M20 180 L20 132 C40 112 56 88 80 82 C100 77 114 88 116 104 C120 94 121 84 119 74 L117 62 C114 48 126 38 141 41 C156 44 160 58 151 67 L147 72 C152 102 154 132 145 154 C138 168 124 172 106 170 L20 180 Z" fill="#8be04e"/>
-      <path d="M52 116 C64 98 82 90 100 94" fill="none" stroke="#5fae2e" stroke-width="4" stroke-linecap="round"/>
-      <path d="M126 118 C128 132 128 146 123 156" fill="none" stroke="#5fae2e" stroke-width="3" stroke-linecap="round"/>
-      <path d="M128 49 C134 47 140 48 146 51 M126 58 C132 56 140 57 147 60" fill="none" stroke="#5fae2e" stroke-width="3" stroke-linecap="round"/>
+      <path d="M18 182 L22 128 C30 116 44 110 56 112 C58 92 72 76 90 74 C108 72 120 84 121 100 C123 92 124 84 123 76 L121 70 L108 70 C100 70 96 62 98 54 C99 44 106 36 116 34 L132 34 C142 35 148 44 146 56 L142 70 C150 92 158 116 158 136 C158 152 148 160 132 160 L96 164 C70 168 44 176 18 182 Z" fill="#8be04e" stroke="#2f5a1c" stroke-width="2.5" stroke-linejoin="round"/>
+      <path d="M58 113 C62 102 74 94 88 96 M56 112 C66 128 86 136 118 132 M121 100 C118 112 120 124 128 134 M44 118 C38 128 36 140 38 152" fill="none" stroke="#2f5a1c" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M98 46 L118 46 M97 56 L120 56 M100 64 L121 64 M120 46 C126 50 128 58 124 66" fill="none" stroke="#2f5a1c" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M70 90 C76 82 86 80 96 82 M138 92 C134 104 136 116 132 126" fill="none" stroke="#c4f59c" stroke-width="3" stroke-linecap="round"/>
     </g>
     <circle cx="100" cy="100" r="76" fill="none" stroke="#8be04e" stroke-width="1.5" stroke-dasharray="4 7"/>
-    <path d="M70 68 L62 52 M86 62 L86 44 M102 66 L112 50" stroke="#ece6f2" stroke-width="4" stroke-linecap="round"/>
+    <path d="M50 74 L40 60 M66 62 L62 44 M84 60 L86 42" stroke="#ece6f2" stroke-width="4" stroke-linecap="round"/>
 </svg>
 </div></header>
 
@@ -249,9 +249,9 @@ async function fetchReport(code) {
 async function events(code, fight, dataType, extra = {}) {
   let start = fight.startTime, out = [];
   for (let i = 0; i < 40 && start != null; i++) {
-    const d = await gql(`query($c:String!,$f:[Int],$s:Float,$e:Float,$dt:EventDataType,$src:Int,$h:HostilityType){reportData{report(code:$c){
-      events(fightIDs:$f,startTime:$s,endTime:$e,dataType:$dt,sourceID:$src,hostilityType:$h,limit:10000){data nextPageTimestamp}}}}`,
-      { c: code, f: [fight.id], s: start, e: fight.endTime, dt: dataType, src: extra.sourceID ?? null, h: extra.hostility ?? null });
+    const d = await gql(`query($c:String!,$f:[Int],$s:Float,$e:Float,$dt:EventDataType,$src:Int,$h:HostilityType,$ab:Float){reportData{report(code:$c){
+      events(fightIDs:$f,startTime:$s,endTime:$e,dataType:$dt,sourceID:$src,hostilityType:$h,abilityID:$ab,limit:10000){data nextPageTimestamp}}}}`,
+      { c: code, f: [fight.id], s: start, e: fight.endTime, dt: dataType, src: extra.sourceID ?? null, h: extra.hostility ?? null, ab: extra.abilityID ?? null });
     const ev = d.reportData.report.events;
     out = out.concat(ev.data || []);
     start = ev.nextPageTimestamp;
@@ -289,8 +289,8 @@ async function analyze(code, report, fight, playerId, onStep) {
   for (const p of pets) dmg = dmg.concat((await events(code, fight, 'DamageDone', { sourceID: p })).map(e => Object.assign(e, { pet: true })));
   onStep && onStep('buffs');
   const buffs = await events(code, fight, 'Buffs', { sourceID: playerId });
-  let debuffs = await events(code, fight, 'Debuffs', { sourceID: playerId, hostility: 'Enemies' });
-  if (!debuffs.length) debuffs = await events(code, fight, 'Debuffs', { sourceID: playerId });
+  const dotIds = [...new Set(casts.map(e => e.abilityGameID).filter(id => ['corr','bane','siphon'].includes(C.cat(id))))]; let debuffs = []; for (const id of dotIds) debuffs = debuffs.concat((await events(code, fight, 'Debuffs', { hostility: 'Enemies', abilityID: id })).filter(e => e.sourceID === playerId));
+  
   const deaths = (await events(code, fight, 'Deaths')).filter(e => e.targetID === playerId);
   let ci = null;
   try { const all = await events(code, fight, 'CombatantInfo'); ci = all.find(e => e.sourceID === playerId) || null; } catch {}
@@ -351,7 +351,7 @@ async function analyze(code, report, fight, playerId, onStep) {
       else if (e.type === 'removedebuff' && on != null) { sum += e.timestamp - on; on = null; }
     });
     if (on != null) sum += fight.endTime - on;
-    up[k] = Math.min(100, 100 * sum / (fight.endTime - fight.startTime));
+    if (!sum) { const win = k === 'bane' ? 2200 : 3200; let last = -1e12; t.filter(e => !e.pet && e.targetID === boss && C.cat(e.abilityGameID) === k && e.tick).map(e => e.timestamp).sort((a, b) => a - b).forEach(ts => { sum += Math.min(win, ts - last); last = ts; }); } up[k] = Math.min(100, 100 * sum / (fight.endTime - fight.startTime));
   }
 
   // buffs, consumables, gear
