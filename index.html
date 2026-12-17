@@ -147,7 +147,7 @@ footer{color:var(--mute);font-size:13px;padding:30px 0 40px;border-top:1px solid
 <script>
 {
 // ---------- configuration ----------
-const CLIENT_ID = '';                       // guild host: paste your Warcraft Logs client ID here
+const CLIENT_ID = '01a284b8-f76c-7054-afac-700fd0b43f08';                       // guild host: paste your Warcraft Logs client ID here
 const SITE = 'https://forever.warcraftlogs.com';
 const API = SITE + '/api/v2/user';
 const TOP_N = 5;
@@ -451,7 +451,7 @@ $('load').onclick = async () => {
     const want = L.fight === 'last' ? fights[fights.length - 1].id : +L.fight;
     const pick = fights.find(f => f.id === want) || fights.find(f => f.kill) || fights[0];
     $('fight').value = pick.id;
-    const locks = report.masterData.actors.filter(a => a.type === 'Warlock');
+    const locks = report.masterData.actors.filter(a => a.subType === 'Warlock' || a.type === 'Warlock');
     if (!locks.length) throw new Error('No warlocks in this report.');
     const last = store.get('wc_me', '');
     $('player').innerHTML = locks.map(a => `<option value="${a.id}"${a.name === last ? ' selected' : ''}>${esc(a.name)}</option>`).join('');
@@ -478,7 +478,7 @@ $('go').onclick = async () => {
       if (!a) {
         try {
           const rep = await fetchReport(r.code); const f = rep.fights.find(x => x.id === r.fightID);
-          const actor = rep.masterData.actors.find(x => x.name === r.name && x.type === 'Warlock');
+          const actor = rep.masterData.actors.find(x => x.name === r.name && (x.subType === 'Warlock' || x.type === 'Warlock'));
           if (!f || !actor) continue;
           a = await analyze(r.code, rep, f, actor.id); a.name = r.name; a.rank = i + 1; a.link = SITE + '/reports/' + r.code + '?fight=' + r.fightID;
           a.gear = []; a.cutLog = []; store.set(ck, a);
