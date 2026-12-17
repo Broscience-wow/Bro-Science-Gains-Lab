@@ -473,7 +473,7 @@ $('go').onclick = async () => {
     try { top = await topRankings(fight.encounterID, fight.difficulty); } catch (e) { rankErr = e.message; }
     for (let i = 0; i < top.length; i++) {
       const r = top[i]; setStatus('Sizing up #' + (i + 1) + ' ' + r.name + '…'); progress(20 + 75 * (i + 1) / Math.max(1, top.length));
-      const ck = 'wc_an_' + r.code + '_' + r.fightID + '_' + r.name;
+      const ck = 'wc_an2_' + r.code + '_' + r.fightID + '_' + r.name;
       let a = store.get(ck, null);
       if (!a) {
         try {
